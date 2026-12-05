@@ -4,12 +4,20 @@
 
 - GitHub remote: `https://github.com/joeldevotta/HalfBaked.git` (origin)
 - Local branch: `main` (renamed from `master`, history preserved)
-- Upstream `main` contains only "Initial commit" + "Delete README.md" and an
-  **empty tree**. It has no shared history with our 2 commits, so the first push
-  needs `git pull --allow-unrelated-histories` (or a `--force-with-lease` if you
-  deliberately want to replace the empty upstream). Never force push casually.
-- This sandbox has **no** GitHub credentials: no `gh` CLI, no token env vars, no
-  SSH keys, no credential helper. Pushes must be authenticated by the user.
+- The unrelated upstream history ("Initial commit" + "Delete README.md", empty
+  tree) was merged in with `--allow-unrelated-histories`; merge commit `c920a74`
+  is now the shared head. `main` tracks `origin/main` and no force push was ever
+  needed. Never force push casually.
+- This sandbox has **no** stored GitHub credentials: no `gh` CLI, no token env
+  vars, no SSH keys, no credential helper. Pushes must be authenticated by the
+  user per session, and tokens must never be written into `.git/config` or any
+  project file.
+- Push protection: the deliberately fake Stripe key in the fixtures (see
+  `backend/scripts/make_fixtures.py:29`, `backend/scripts/test_api.py:132`,
+  `backend/fixtures/src-projects/vuln-app/src/api.py:8`) triggers GitHub secret
+  scanning. It was cleared via a one-off unblock waiver for repo `HalfBaked`. If
+  a fresh history ever needs pushing, rotate the literal to a runtime-generated
+  dummy instead of requesting another waiver.
 
 ## Running
 
