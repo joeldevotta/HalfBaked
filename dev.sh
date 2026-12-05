@@ -68,8 +68,20 @@ sleep 1
 # The app is served from a production build by a small static+proxy server.
 # (The local Vite dev server mis-detects ports as occupied and walks up from the
 # requested one, so it never binds $PORT in this environment.)
-if [ ! -f dist/index.html ] || [ -n "${HALFBAKED_REBUILD:-}" ]; then
-  echo "[halfbaked] building frontend"
+#
+# Rebuild automatically when any source file is newer than the build, so edits
+# show up without needing a manual flag. Set HALFBAKED_REBUILD=1 to force it.
+needs_build=0
+if [ ! -f dist/index.html ]; then
+  needs_build=1
+elif [ -n "${HALFBAKED_REBUILD:-}" ]; then
+  needs_build=1
+elif [ -n "$(find src public index.html vite.config.ts -newer dist/index.html -print -quit 2>/dev/null)" ]; then
+  needs_build=1
+fi
+
+if [ "$needs_build" = "1" ]; then
+  echo "[halfbaked] building frontend (source changed)"
   bun run build > /tmp/halfbaked-build.log 2>&1 || {
     echo "[halfbaked] ERROR: build failed — see /tmp/halfbaked-build.log" >&2
     tail -20 /tmp/halfbaked-build.log >&2
