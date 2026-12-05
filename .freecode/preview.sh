@@ -1,0 +1,1 @@
+HALFBAKED_REBUILD=1 bash dev.sh
