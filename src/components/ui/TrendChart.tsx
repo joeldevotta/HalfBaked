@@ -30,22 +30,23 @@ export function TrendChart({ data }: { data: TrendPoint[] }) {
   const w = Math.max(width, 260);
   const innerW = w - PAD.left - PAD.right;
   const innerH = H - PAD.top - PAD.bottom;
-  const max = Math.max(...data.flatMap((d) => [d.detected, d.resolved]), 10);
-  const top = Math.ceil(max / 10) * 10;
+  const max = Math.max(...data.flatMap((d) => [d.findings, d.critical]), 4);
+  const top = Math.ceil(max / 4) * 4;
+  const labelEvery = Math.max(1, Math.ceil(data.length / 8));
 
   const x = (i: number) => PAD.left + (data.length === 1 ? innerW / 2 : (i / (data.length - 1)) * innerW);
   const y = (v: number) => PAD.top + innerH - (v / top) * innerH;
 
-  const path = (key: "detected" | "resolved") =>
+  const path = (key: "findings" | "critical") =>
     data.map((d, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(d[key]).toFixed(1)}`).join(" ");
 
-  const areaPath = `${path("detected")} L${x(data.length - 1).toFixed(1)},${PAD.top + innerH} L${PAD.left},${PAD.top + innerH} Z`;
+  const areaPath = `${path("findings")} L${x(data.length - 1).toFixed(1)},${PAD.top + innerH} L${PAD.left},${PAD.top + innerH} Z`;
   const ticks = [0, top / 2, top];
   const active = hover === null ? null : data[hover];
 
   return (
     <div ref={ref} className="relative w-full select-none" style={{ height: H }}>
-      <svg width="100%" height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Detected versus resolved findings over time">
+      <svg width="100%" height={H} viewBox={`0 0 ${w} ${H}`} role="img" aria-label="Findings and critical findings over time">
         <defs>
           <linearGradient id="trend-fill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="var(--color-lime)" stopOpacity="0.16" />
@@ -71,7 +72,7 @@ export function TrendChart({ data }: { data: TrendPoint[] }) {
 
         <path d={areaPath} fill="url(#trend-fill)" />
         <path
-          d={path("detected")}
+          d={path("findings")}
           fill="none"
           stroke="var(--color-lime)"
           strokeWidth="1.6"
@@ -79,7 +80,7 @@ export function TrendChart({ data }: { data: TrendPoint[] }) {
           strokeLinejoin="round"
         />
         <path
-          d={path("resolved")}
+          d={path("critical")}
           fill="none"
           stroke="#68706c"
           strokeWidth="1.2"
@@ -88,7 +89,7 @@ export function TrendChart({ data }: { data: TrendPoint[] }) {
         />
 
         {data.map((d, i) => (
-          <g key={d.label}>
+          <g key={i}>
             <rect
               x={x(i) - innerW / (data.length * 2)}
               y={PAD.top}
@@ -98,24 +99,26 @@ export function TrendChart({ data }: { data: TrendPoint[] }) {
               onMouseEnter={() => setHover(i)}
               onMouseLeave={() => setHover(null)}
             />
-            <text
-              x={x(i)}
-              y={H - 6}
-              textAnchor="middle"
-              fontSize="9.5"
-              className="num"
-              fill={hover === i ? "var(--color-chalk)" : "var(--color-fog-2)"}
-            >
-              {d.label}
-            </text>
+            {(i % labelEvery === 0 || hover === i) && (
+              <text
+                x={x(i)}
+                y={H - 6}
+                textAnchor="middle"
+                fontSize="9.5"
+                className="num"
+                fill={hover === i ? "var(--color-chalk)" : "var(--color-fog-2)"}
+              >
+                {d.label}
+              </text>
+            )}
           </g>
         ))}
 
         {hover !== null && (
           <g pointerEvents="none">
             <line x1={x(hover)} x2={x(hover)} y1={PAD.top} y2={PAD.top + innerH} stroke="var(--color-line-2)" />
-            <circle cx={x(hover)} cy={y(data[hover].detected)} r="3.5" fill="var(--color-ink)" stroke="var(--color-lime)" strokeWidth="1.6" />
-            <circle cx={x(hover)} cy={y(data[hover].resolved)} r="3" fill="var(--color-ink)" stroke="#8b938e" strokeWidth="1.4" />
+            <circle cx={x(hover)} cy={y(data[hover].findings)} r="3.5" fill="var(--color-ink)" stroke="var(--color-lime)" strokeWidth="1.6" />
+            <circle cx={x(hover)} cy={y(data[hover].critical)} r="3" fill="var(--color-ink)" stroke="#8b938e" strokeWidth="1.4" />
           </g>
         )}
       </svg>
@@ -130,15 +133,19 @@ export function TrendChart({ data }: { data: TrendPoint[] }) {
           <p className="micro mb-2">{active.label}</p>
           <div className="flex items-center justify-between gap-4 text-[11px]">
             <span className="flex items-center gap-1.5 text-fog">
-              <span className="size-1.5 rounded-full bg-lime" /> Detected
+              <span className="size-1.5 rounded-full bg-lime" /> Findings
             </span>
-            <span className="num text-chalk">{active.detected}</span>
+            <span className="num text-chalk">{active.findings}</span>
           </div>
           <div className="mt-1 flex items-center justify-between gap-4 text-[11px]">
             <span className="flex items-center gap-1.5 text-fog">
-              <span className="size-1.5 rounded-full bg-fog-2" /> Resolved
+              <span className="size-1.5 rounded-full bg-fog-2" /> Critical
             </span>
-            <span className="num text-chalk">{active.resolved}</span>
+            <span className="num text-chalk">{active.critical}</span>
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-4 text-[11px]">
+            <span className="text-fog">Scans</span>
+            <span className="num text-chalk">{active.scans}</span>
           </div>
         </div>
       )}

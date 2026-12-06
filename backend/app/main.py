@@ -4,11 +4,11 @@ Endpoints
 ---------
 GET    /api/health                 engine availability + capability report
 POST   /api/scans                  upload a ZIP (streamed, size-capped) and start a scan
-GET    /api/scans                  history, newest first
+GET    /api/scans                  history, newest first (``total`` = all scans)
 GET    /api/scans/{id}             one scan with progress and engine metadata
 GET    /api/scans/{id}/findings    findings with severity/category filters
 DELETE /api/scans/{id}             remove a scan and its findings
-GET    /api/stats                  aggregate counters for the dashboard
+GET    /api/stats?days=30          dashboard aggregates computed from the database
 
 Safety posture
 --------------
@@ -225,7 +225,7 @@ def upload_scan(file: UploadFile = File(...)) -> dict[str, Any]:
 @api.get("/scans")
 def scans_list(limit: int = Query(30, ge=1, le=200), offset: int = Query(0, ge=0)) -> dict[str, Any]:
     items = db.list_scans(limit=limit, offset=offset)
-    return {"items": items, "total": len(items), "source": "database"}
+    return {"items": items, "total": db.count_scans(), "source": "database"}
 
 
 @api.get("/scans/{scan_id}")
@@ -278,8 +278,9 @@ def delete_scan(scan_id: str) -> JSONResponse:
 
 
 @api.get("/stats")
-def stats() -> dict[str, Any]:
-    return db.stats()
+def stats(days: int = Query(30, ge=1, le=365)) -> dict[str, Any]:
+    """Dashboard aggregates. ``days`` sets the activity window only."""
+    return db.stats(days)
 
 
 @app.exception_handler(ArchiveError)

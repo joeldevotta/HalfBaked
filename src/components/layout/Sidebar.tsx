@@ -1,11 +1,13 @@
 import { ChevronDown, FileSearch, History, LayoutGrid, Settings2, ShieldCheck, X } from "lucide-react";
-import type { RouteKey } from "../../types";
+import type { Navigate, RouteKey } from "../../types";
+import { getHealth, listScans } from "../../lib/api";
+import { useLive } from "../../hooks/useLive";
 import { Logo } from "../ui/Brand";
 
-const NAV: { key: RouteKey; label: string; icon: typeof LayoutGrid; hint?: string }[] = [
+const NAV: { key: RouteKey; label: string; icon: typeof LayoutGrid }[] = [
   { key: "overview", label: "Overview", icon: LayoutGrid },
   { key: "new-scan", label: "New Scan", icon: FileSearch },
-  { key: "history", label: "Scan History", icon: History, hint: "24" },
+  { key: "history", label: "Scan History", icon: History },
   { key: "settings", label: "Settings", icon: Settings2 },
 ];
 
@@ -16,10 +18,30 @@ export function Sidebar({
   onCloseMobile,
 }: {
   route: RouteKey;
-  onNavigate: (r: RouteKey) => void;
+  onNavigate: Navigate;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }) {
+  const { data } = useLive(
+    (signal) => listScans(3, signal),
+    [],
+    (d) => d.items.some((s) => s.status === "queued" || s.status === "running"),
+  );
+  const health = useLive((signal) => getHealth(signal));
+  const engines = health.data?.engines ?? [];
+  const up = engines.filter((e) => e.available).length;
+  const state = !health.data
+    ? health.error
+      ? { title: "Backend unreachable", tone: "text-[#ffb4a9]", note: health.error }
+      : { title: "Checking engines…", tone: "text-fog-2", note: "" }
+    : up === engines.length && up > 0
+      ? { title: "Engines ready", tone: "text-lime", note: "Scans use real Semgrep and Gitleaks." }
+      : up > 0
+        ? { title: "Engines partially available", tone: "text-[#efe1a0]", note: "Missing engines fall back to labelled heuristics." }
+        : { title: "No engines installed", tone: "text-[#f0a04b]", note: "Scans use the labelled heuristic fallback." };
+  const total = data?.total ?? 0;
+  const recent = data?.items ?? [];
+
   return (
     <>
       {mobileOpen && (
@@ -72,8 +94,9 @@ export function Sidebar({
         <nav className="mt-6 flex-1 overflow-y-auto px-3 pb-4">
           <p className="micro px-2.5 pb-2">Workspace</p>
           <ul className="space-y-0.5">
-            {NAV.map(({ key, label, icon: Icon, hint }) => {
+            {NAV.map(({ key, label, icon: Icon }) => {
               const active = route === key;
+              const hint = key === "history" && total > 0 ? String(total) : undefined;
               return (
                 <li key={key}>
                   <button
@@ -111,21 +134,22 @@ export function Sidebar({
 
           <div className="mt-5 flex items-center justify-between px-2.5">
             <p className="micro">Recent</p>
-            <span className="micro text-[9px]">6</span>
+            <span className="micro text-[9px]">{total}</span>
           </div>
           <ul className="mt-2 space-y-0.5">
-            {["orbit-notes", "pulse-api", "ledger-cli"].map((p) => (
-              <li key={p}>
+            {recent.length === 0 && <li className="px-2.5 py-1.5 text-[11px] text-fog-2">No scans yet</li>}
+            {recent.map((s) => (
+              <li key={s.id}>
                 <button
                   type="button"
                   onClick={() => {
-                    onNavigate("history");
+                    onNavigate("results", s.id);
                     onCloseMobile();
                   }}
                   className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-fog transition-colors hover:bg-white/[0.03] hover:text-chalk"
                 >
                   <span className="size-1 rounded-full bg-line-2" />
-                  <span className="truncate font-mono text-[11px]">{p}</span>
+                  <span className="truncate font-mono text-[11px]">{s.project}</span>
                 </button>
               </li>
             ))}
@@ -135,13 +159,17 @@ export function Sidebar({
         <div className="border-t border-line p-3">
           <div className="rounded-lg border border-line bg-panel p-3">
             <div className="flex items-center gap-2">
-              <ShieldCheck size={13} className="text-fog-2" />
-              <span className="text-[11.5px] font-medium text-chalk">Engines not connected</span>
+              <ShieldCheck size={13} className={state.tone} />
+              <span className="text-[11.5px] font-medium text-chalk">{state.title}</span>
             </div>
-            <p className="mt-2 font-mono text-[10px] leading-relaxed text-fog-2">
-              Milestone 1 · dashboard only. Scanner lands with the backend.
-            </p>
-            <p className="mt-1 font-mono text-[10px] text-fog-2">semgrep · gitleaks · planned</p>
+            {state.note && <p className="mt-2 font-mono text-[10px] leading-relaxed text-fog-2">{state.note}</p>}
+            {engines.map((e) => (
+              <p key={e.name} className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-fog-2">
+                <span className={`size-1.5 rounded-full ${e.available ? "bg-lime" : "bg-critical"}`} />
+                {e.name}
+                <span className="ml-auto truncate text-fog-2/70">{e.available ? (e.version ?? "ready") : "not found"}</span>
+              </p>
+            ))}
           </div>
         </div>
       </aside>
