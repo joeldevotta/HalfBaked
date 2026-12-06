@@ -1,0 +1,221 @@
+# Halfbaked core Semgrep rules.
+#
+# Why these live in the repo: Semgrep OSS ships no rules of its own. `--config=p/default`
+# and `--config=auto` both fetch from semgrep.dev at scan time, so on a machine with no
+# egress (or behind a proxy that blocks the registry) Semgrep hangs and returns nothing,
+# which used to be reported as "engine unavailable". These rules are ordinary Semgrep
+# patterns and are executed by the real Semgrep engine — not by our heuristic fallback.
+#
+# They are intentionally conservative: high-signal patterns only, so a clean project
+# stays clean and a finding here means something worth reading.
+rules:
+  - id: halfbaked.hardcoded-credential-assignment
+    languages: [python, javascript, typescript, go, java, php, ruby]
+    severity: ERROR
+    message: >-
+      A credential-looking variable is assigned a literal string. Secrets in source are
+      readable by anyone with repository access and persist in git history after deletion.
+    metadata:
+      category: security
+      cwe: "CWE-798: Use of Hard-coded Credentials"
+      confidence: MEDIUM
+      halfbaked_category: Secrets
+    patterns:
+      - pattern-either:
+          - pattern: '$KEY = "$VAL"'
+          - pattern: '$KEY := "$VAL"'
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i).*(api[_-]?key|apikey|secret|token|passwd|password|private[_-]?key|access[_-]?key|client[_-]?secret).*
+      - metavariable-regex:
+          metavariable: $VAL
+          regex: ^[A-Za-z0-9_\-+/=]{16,}$
+
+  - id: halfbaked.aws-access-key-id
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      An AWS access key ID is committed in source. Anyone who finds it can authenticate as
+      that principal if the matching secret is also exposed.
+    metadata:
+      category: security
+      cwe: "CWE-798: Use of Hard-coded Credentials"
+      confidence: HIGH
+      halfbaked_category: Secrets
+    patterns:
+      - pattern-regex: \b(AKIA|ASIA)[0-9A-Z]{16}\b
+
+  - id: halfbaked.private-key-block
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      A private key block is stored in the repository. This grants direct authentication as
+      the key's owner.
+    metadata:
+      category: security
+      cwe: "CWE-798: Use of Hard-coded Credentials"
+      confidence: HIGH
+      halfbaked_category: Secrets
+    patterns:
+      - pattern-regex: -----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----
+
+  - id: halfbaked.python-sql-string-format
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL built by string formatting with untrusted input enables SQL injection. Use a
+      parameterised query.
+    metadata:
+      category: security
+      cwe: "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      confidence: MEDIUM
+      halfbaked_category: Injection
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute("..." % $X)
+          - pattern: $CUR.execute("..." + $X)
+          - pattern: $CUR.execute(f"...{$X}...")
+          - pattern: $CUR.execute("...".format(...))
+          - pattern: $CUR.executemany("..." % $X, ...)
+
+  - id: halfbaked.python-command-injection
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A shell command is built from a non-constant value with shell=True, which allows
+      command injection.
+    metadata:
+      category: security
+      cwe: "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      confidence: MEDIUM
+      halfbaked_category: Injection
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: os.system(...)
+          - pattern: os.popen(...)
+      - pattern-not: subprocess.call("...", shell=True, ...)
+      - pattern-not: subprocess.run("...", shell=True, ...)
+      - pattern-not: subprocess.Popen("...", shell=True, ...)
+
+  - id: halfbaked.python-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Untrusted input reaching eval/exec allows arbitrary code execution.
+    metadata:
+      category: security
+      cwe: "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+      confidence: MEDIUM
+      halfbaked_category: Injection
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: exec($X)
+      - pattern-not: eval("...")
+      - pattern-not: exec("...")
+
+  - id: halfbaked.python-yaml-unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: >-
+      yaml.load without SafeLoader can construct arbitrary Python objects. Use
+      yaml.safe_load.
+    metadata:
+      category: security
+      cwe: "CWE-502: Deserialization of Untrusted Data"
+      confidence: HIGH
+      halfbaked_category: Injection
+    patterns:
+      - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+
+  - id: halfbaked.python-weak-hash
+    languages: [python]
+    severity: WARNING
+    message: >-
+      MD5/SHA-1 are unsuitable for passwords or integrity checks; use a password hash
+      (argon2/bcrypt/scrypt) or SHA-256 and above.
+    metadata:
+      category: security
+      cwe: "CWE-328: Use of Weak Hash"
+      confidence: HIGH
+      halfbaked_category: Crypto
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+
+  - id: halfbaked.python-requests-verify-false
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is disabled, allowing man-in-the-middle interception.
+    metadata:
+      category: security
+      cwe: "CWE-295: Improper Certificate Validation"
+      confidence: HIGH
+      halfbaked_category: Crypto
+    pattern-either:
+      - pattern: requests.$M(..., verify=False, ...)
+      - pattern: requests.request(..., verify=False, ...)
+
+  - id: halfbaked.python-debug-mode
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Debug mode exposes an interactive traceback console and should never ship enabled.
+    metadata:
+      category: security
+      cwe: "CWE-489: Active Debug Code"
+      confidence: HIGH
+      halfbaked_category: Configuration
+    pattern-either:
+      - pattern: $APP.run(..., debug=True, ...)
+      - pattern: app.run(..., debug=True, ...)
+
+  - id: halfbaked.js-innerhtml-assignment
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Assigning to innerHTML with a non-literal value allows DOM-based XSS. Use
+      textContent or a sanitiser.
+    metadata:
+      category: security
+      cwe: "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      confidence: MEDIUM
+      halfbaked_category: Injection
+    patterns:
+      - pattern: $EL.innerHTML = $X
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.innerHTML = `...`
+
+  - id: halfbaked.js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      eval with a non-literal argument executes attacker-controlled code.
+    metadata:
+      category: security
+      cwe: "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+      confidence: MEDIUM
+      halfbaked_category: Injection
+    patterns:
+      - pattern: eval($X)
+      - pattern-not: eval("...")
+
+  - id: halfbaked.js-jwt-none-algorithm
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Accepting the "none" JWT algorithm disables signature verification.
+    metadata:
+      category: security
+      cwe: "CWE-347: Improper Verification of Cryptographic Signature"
+      confidence: MEDIUM
+      halfbaked_category: Auth
+    pattern-either:
+      - pattern: 'jwt.verify($T, $K, {..., algorithms: ["none"], ...})'
+      - pattern: 'jwt.decode($T, {..., complete: true, ...})'

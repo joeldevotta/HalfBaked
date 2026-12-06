@@ -28,10 +28,44 @@
 - Python env lives outside the tree at `/tmp/hb-runtime/venv` (a venv exceeds the
   workspace file budget and is wiped between sessions — recreate it if missing).
 
+## Scan engines (Semgrep + Gitleaks)
+
+- **Install/verify:** `python backend/scripts/install_engines.py`. Use
+  `--check` to print exactly what `/api/health` will report without changing
+  anything. Gitleaks has no pip package, so this script is the *only* supported
+  way to get it; it is not a `requirements.txt` dependency.
+- Gitleaks is pinned to 8.24.3 per OS/arch (linux x64/arm64, darwin x64/arm64,
+  windows x64) and verified against the release's published SHA-256. It installs
+  to `.engines/bin/` in the project, which `find_binary` searches first.
+- **Semgrep rules are bundled.** Semgrep OSS ships no rules; `p/default` and
+  `auto` download them from semgrep.dev at scan time. With no egress that
+  download hangs until the timeout and returns nothing, which previously looked
+  like "Semgrep unavailable". `backend/rules/semgrep/halfbaked-core.yml` holds
+  real Semgrep patterns that run offline, and hosted rules are only added when
+  `HALFBAKED_ALLOW_NETWORK_RULES=1`.
+- **Windows specifics:** engine discovery adds `.exe`/`.cmd` explicitly,
+  `venv\Scripts`, `%LOCALAPPDATA%\Halfbaked\bin`, and `%USERPROFILE%\go\bin`.
+  `_clean_env()` passes `SYSTEMROOT`/`SYSTEMDRIVE`/`WINDIR`/`PATHEXT`/`COMSPEC`
+  and sets `TEMP`/`TMP` — without them child processes abort before printing
+  anything, which is easily mistaken for a missing binary.
+- Never trust a green `/api/health`: it reports presence + version only. The
+  scan's own `engines` map (`mode: real|fallback|unavailable`) plus the labelled
+  `engine="heuristic"` findings are the source of truth.
+- If a scan reports `gitleaks: gitleaks produced no report (FTL stat ...)`, the
+  cause is a relative path being resolved against a different cwd. Both engines
+  are now invoked with absolute binary and source paths.
+
 ## Testing
 
 - `backend/scripts/test_api.py` — 19 end-to-end API checks (happy path, every
   hostile archive, filters, redaction, delete). Writes `test-results/junit.xml`.
+  Needs a running server: `python backend/scripts/test_api.py http://127.0.0.1:3000`.
+- `backend/scripts/test_engines.py` — 42 offline checks for the engine layer:
+  discovery (incl. simulated Windows suffix/Scripts logic), child environment,
+  secret redaction, the Gitleaks absolute-path/dir-subcommand fix, the bundled
+  Semgrep ruleset, and that fallback is always labelled. No server or network.
+- `backend/scripts/install_engines.py --check` prints exactly what `/api/health`
+  reports; the Settings page shows the same live data.
 - `backend/scripts/make_fixtures.py` — regenerates `backend/fixtures/*.zip`,
   including the deliberately vulnerable `vuln.zip` and hostile archives.
 

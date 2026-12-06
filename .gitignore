@@ -5,6 +5,9 @@ venv/
 __pycache__/
 *.pyc
 
+# Vendored engine binaries (installed by backend/scripts/install_engines.py)
+.engines/
+
 # Build output
 dist/
 *.tsbuildinfo
@@ -18,6 +21,9 @@ backend/data/
 # Test and capture artifacts
 artifacts/
 test-results/
+
+# Shareable export archives (generated, not source)
+downloads/
 
 # Local config and secrets
 .env

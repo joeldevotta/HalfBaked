@@ -54,6 +54,11 @@ export function Topbar({
             </kbd>
           </button>
 
+        <span className="relative hidden items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 py-1 text-[10.5px] font-medium text-fog sm:flex">
+          <span className="size-1 rounded-full bg-[#79817c]" />
+          Demo data
+        </span>
+
           <button
             type="button"
             className="relative grid size-8 place-items-center rounded-md border border-line bg-panel text-fog transition-colors hover:border-line-2 hover:text-chalk"

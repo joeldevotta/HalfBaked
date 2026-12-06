@@ -53,45 +53,138 @@ class EngineResult:
 # helpers
 # --------------------------------------------------------------------------- #
 
-def _search_path() -> str:
-    """PATH used both for finding engines and for running them.
+IS_WINDOWS = os.name == "nt"
+EXE_SUFFIXES = (".exe", ".cmd", ".bat", "") if IS_WINDOWS else ("",)
 
-    The interpreter's own bin directory is prepended so a virtualenv-installed
-    ``semgrep``/``gitleaks`` is found even when the process was started without
-    activating the venv (common under process supervisors and systemd units).
+
+def _search_dirs() -> list[str]:
+    """Directories to search for engine binaries, in priority order.
+
+    Cross-platform notes:
+
+    * The interpreter's own scripts directory is first, so a Semgrep installed
+      into the running virtualenv is found even when the process was started
+      without activating it (common under service managers). On Windows that is
+      ``venv/Scripts``, not ``venv/bin``, so both are considered.
+    * ``HALFBAKED_ENGINE_DIR`` lets an operator point at a vendored binary
+      directory (used by ``backend/scripts/install_engines.py``).
+    * ``%LOCALAPPDATA%\\Halfbaked\\bin`` covers the Windows per-user install,
+      human-installed ``%USERPROFILE%\\go\\bin`` (``go install gitleaks``), and
+      the usual package-manager locations.
     """
-    parts: list[str] = [sys.executable and str(Path(sys.executable).parent) or ""]
-    parts.append(os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"))
-    explicit = os.environ.get("HALFBAKED_ENGINE_DIR")
+    dirs: list[str] = []
+
+    explicit = os.environ.get("HALFBAKED_ENGINE_DIR", "").strip()
     if explicit:
-        parts.insert(0, explicit)
-    return ":".join(p for p in parts if p)
+        dirs.append(explicit)
+
+    if sys.executable:
+        # Do NOT resolve(): a venv's python is a symlink to the base interpreter,
+        # and resolving it would point at the base install and lose the venv's
+        # own scripts directory (where pip installs semgrep).
+        exe_dir = Path(sys.executable).parent
+        dirs.extend([str(exe_dir), str(exe_dir / "Scripts")])
+        if sys.prefix and sys.prefix != getattr(sys, "base_prefix", sys.prefix):
+            prefix = Path(sys.prefix)
+            dirs.extend([str(prefix / "bin"), str(prefix / "Scripts")])
+        dirs.append(str(exe_dir.parent / "bin"))
+
+    dirs.append(str(Path(__file__).resolve().parents[2] / ".engines" / "bin"))
+
+    if IS_WINDOWS:
+        local = os.environ.get("LOCALAPPDATA")
+        profile = os.environ.get("USERPROFILE")
+        if local:
+            dirs.append(str(Path(local) / "Halfbaked" / "bin"))
+        if profile:
+            dirs.append(str(Path(profile) / "go" / "bin"))
+            dirs.append(str(Path(profile) / ".local" / "bin"))
+    else:
+        home = Path.home()
+        dirs.extend([str(home / ".local" / "bin"), str(home / ".local" / "share" / "halfbaked" / "bin")])
+        dirs.extend(["/usr/local/bin", "/usr/bin", "/bin", "/opt/homebrew/bin", "/snap/bin"])
+
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if entry.strip():
+            dirs.append(entry.strip())
+
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for d in dirs:
+        key = os.path.normcase(os.path.normpath(d))
+        if key not in seen:
+            seen.add(key)
+            ordered.append(d)
+    return ordered
+
+
+def _search_path() -> str:
+    """PATH used both for finding engines and for running them."""
+    return os.pathsep.join(_search_dirs())
 
 
 def find_binary(name: str) -> str | None:
-    """Locate an engine binary using the same PATH the subprocess will see."""
-    return shutil.which(name, path=_search_path())
+    """Locate an engine binary using the same PATH the subprocess will see.
+
+    Checks explicit names first (``gitleaks.exe`` on Windows) because
+    ``shutil.which`` needs ``PATHEXT`` to do that itself, and we deliberately do
+    not inherit the parent's environment.
+    """
+    path = _search_path()
+    for suffix in EXE_SUFFIXES:
+        found = shutil.which(f"{name}{suffix}", path=path)
+        if found:
+            return found
+    return None
 
 
 def _clean_env() -> dict[str, str]:
-    """Minimal environment: no inherited secrets, writable caches only."""
+    """Minimal environment: no inherited secrets, writable caches only.
+
+    Windows needs ``SYSTEMROOT`` for the loader to resolve DLLs and ``TEMP`` for
+    anything that calls ``GetTempPath``; omitting them makes child processes
+    fail in ways that look like a missing binary. API tokens are never copied.
+    """
     cache = Path(tempfile.gettempdir()) / "halfbaked-engine-cache"
     cache.mkdir(parents=True, exist_ok=True)
+    for key in ("cache", "config", "data", "tmp"):
+        (cache / key).mkdir(parents=True, exist_ok=True)
+
     env = {
         "PATH": _search_path(),
-        "HOME": str(cache),
-        "XDG_CACHE_HOME": str(cache / "cache"),
-        "XDG_CONFIG_HOME": str(cache / "config"),
-        "XDG_DATA_HOME": str(cache / "data"),
         "SEMGREP_SEND_METRICS": "off",
         "SEMGREP_ENABLE_VERSION_CHECK": "0",
         "PYTHONIOENCODING": "utf-8",
-        "LANG": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
         "NO_COLOR": "1",
-        "TMPDIR": str(cache),
+        "TERM": "dumb",
     }
-    for key in ("cache", "config", "data"):
-        (cache / key).mkdir(parents=True, exist_ok=True)
+
+    if IS_WINDOWS:
+        # Required by the Windows loader / CRT; without these a child process can
+        # abort before printing anything.
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATHEXT", "COMSPEC",
+                    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE"):
+            value = os.environ.get(key)
+            if value:
+                env[key] = value
+        env.update({
+            "HOME": str(cache),
+            "USERPROFILE": str(cache),
+            "APPDATA": str(cache / "config"),
+            "LOCALAPPDATA": str(cache / "data"),
+            "TEMP": str(cache / "tmp"),
+            "TMP": str(cache / "tmp"),
+        })
+    else:
+        env.update({
+            "HOME": str(cache),
+            "XDG_CACHE_HOME": str(cache / "cache"),
+            "XDG_CONFIG_HOME": str(cache / "config"),
+            "XDG_DATA_HOME": str(cache / "data"),
+            "TMPDIR": str(cache / "tmp"),
+            "LANG": "C.UTF-8",
+        })
     return env
 
 
@@ -117,13 +210,32 @@ def _run(argv: list[str], timeout: int, cwd: Path) -> tuple[int, str, str]:
 
 
 def _severity(raw: str | None) -> str:
+    """Map a Semgrep severity onto our scale.
+
+    Semgrep reports ERROR/WARNING/INFO (not HIGH/MEDIUM). Treating ERROR as high
+    (rather than defaulting everything to medium) is what makes the severity
+    filter and the score behave like the rule authors intended.
+    """
     value = (raw or "").strip().upper()
-    return {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium", "LOW": "low", "INFO": "info"}.get(value, "medium")
+    return {
+        "CRITICAL": "critical",
+        "ERROR": "high",
+        "HIGH": "high",
+        "WARNING": "medium",
+        "MEDIUM": "medium",
+        "LOW": "low",
+        "INFO": "info",
+    }.get(value, "medium")
 
 
 _SECRET_VALUE = re.compile(r"([\"'])([^\"'\s]{12,})([\"'])")
+# `\b` cannot match before TOKEN in API_TOKEN (underscore is a word char), which
+# let prefixed names like GITHUB_TOKEN=... through unredacted. Match the keyword
+# as an identifier suffix instead, and cover connection strings/DSNs.
 _SECRET_ASSIGN = re.compile(
-    r"(?i)\b(api[_-]?key|secret|token|passwd|password|access[_-]?key|private[_-]?key|authorization|bearer)"
+    r"(?i)([A-Za-z0-9_.\-]*(?:api[_-]?key|apikey|secret|token|passwd|password|pwd|"
+    r"access[_-]?key|private[_-]?key|authorization|bearer|[_-]key|"
+    r"url|dsn|conn(?:ection)?[_-]?string))"
     r"(\s*[:=]\s*)(\S.*)$"
 )
 
@@ -213,10 +325,78 @@ _GITLEAKS_DEFAULT = (
 )
 
 
+SEMGREP_RULES_DIR = Path(__file__).resolve().parents[1] / "rules" / "semgrep"
+
+
+def semgrep_configs() -> tuple[list[str], bool]:
+    """Resolve the ``--config`` list Semgrep should run.
+
+    Semgrep OSS bundles no rules: ``p/default`` and ``auto`` both download from
+    semgrep.dev at scan time. On a machine without egress that download stalls
+    until the timeout and returns nothing, which is why scans used to fall back
+    even though Semgrep itself was installed and working.
+
+    So the repo's own rules always run first (they are real Semgrep patterns and
+    need no network), and the hosted ruleset is only added when the operator has
+    explicitly allowed network rules. Returns ``(configs, used_registry)``.
+    """
+    configs: list[str] = []
+    if SEMGREP_RULES_DIR.is_dir():
+        for path in sorted(SEMGREP_RULES_DIR.glob("*.yml")):
+            configs.append(str(path))
+
+    used_registry = False
+    if settings.allow_network_rules:
+        registry = settings.semgrep_config.strip()
+        if registry and registry not in {"auto", "p/default"}:
+            configs.append(registry)
+        elif registry:
+            configs.append(registry)
+        used_registry = True
+
+    if not configs:
+        # Last resort: let Semgrep try its registry so a custom deployment with
+        # no bundled rules still has a path.
+        configs.append(settings.semgrep_config)
+        used_registry = True
+    return configs, used_registry
+
+
+def _gitleaks_argv(binary: str, command: str, source: Path, report: Path) -> list[str]:
+    """Build a Gitleaks argv for either the ``dir`` or legacy ``detect`` command.
+
+    Gitleaks 8.19 renamed the filesystem scan from ``detect`` (which now only
+    walks git history) to ``dir``. Both are supported here so an older binary
+    installed on a user's machine keeps working.
+    """
+    argv = [binary, command]
+    if command == "detect":
+        argv += ["--source", str(source), "--no-git"]
+    else:
+        argv += [str(source)]
+    argv += [
+        "--report-format", "json",
+        "--report-path", str(report),
+        "--exit-code", "0",
+        "--log-level", "error",
+        "--redact",          # keep secrets out of the report and logs
+        "--max-target-megabytes", "5",
+        "--no-banner",
+    ]
+    return argv
+
+
 def run_gitleaks(root: Path, targets: list[Path]) -> EngineResult:
     binary = find_binary("gitleaks")
     if not binary:
         return EngineResult("gitleaks", "unavailable", detail="gitleaks binary not found on PATH")
+
+    # Always hand child processes absolute paths. Gitleaks resolves --source and
+    # the positional path against its own cwd, so a relative root combined with
+    # cwd=root made it look for root/root and fail with
+    # "FTL stat <dir>: no such file or directory".
+    binary = str(Path(binary).absolute())
+    source = Path(root).absolute()
 
     try:
         version = subprocess.run(
@@ -226,24 +406,21 @@ def run_gitleaks(root: Path, targets: list[Path]) -> EngineResult:
     except (subprocess.SubprocessError, OSError):
         version_str = None
 
-    report = Path(tempfile.mkdtemp(prefix="hb-gitleaks-")) / "report.json"
-    argv = [
-        binary, "detect",
-        "--source", str(root),
-        "--no-git",
-        "--report-format", "json",
-        "--report-path", str(report),
-        "--exit-code", "0",
-        "--log-level", "error",
-        "--redact",          # keep secrets out of the report and logs
-        "--max-target-megabytes", "5",
-        "--no-banner",
-    ]
+    workdir = Path(tempfile.mkdtemp(prefix="hb-gitleaks-"))
+    report = workdir / "report.json"
+    code, _, stderr = _run(_gitleaks_argv(binary, "dir", source, report), settings.gitleaks_timeout_seconds, source)
 
-    code, _, stderr = _run(argv, settings.gitleaks_timeout_seconds, root)
+    # Older Gitleaks builds have no `dir` command; retry with `detect`.
+    if not report.exists() and code not in (-9, -2, -3) and "unknown command" in stderr.lower():
+        code, _, stderr = _run(
+            _gitleaks_argv(binary, "detect", source, report), settings.gitleaks_timeout_seconds, source
+        )
+
     if code == -9:
+        shutil.rmtree(workdir, ignore_errors=True)
         return EngineResult("gitleaks", "unavailable", version=version_str, detail="gitleaks timed out")
     if not report.exists():
+        shutil.rmtree(workdir, ignore_errors=True)
         return EngineResult(
             "gitleaks", "unavailable", version=version_str,
             detail=f"gitleaks produced no report ({stderr.strip()[:160] or 'unknown error'})",
@@ -252,6 +429,7 @@ def run_gitleaks(root: Path, targets: list[Path]) -> EngineResult:
     try:
         raw = json.loads(report.read_text(encoding="utf-8") or "[]")
     except (OSError, json.JSONDecodeError):
+        shutil.rmtree(workdir, ignore_errors=True)
         return EngineResult("gitleaks", "unavailable", version=version_str, detail="gitleaks report was unreadable")
 
     findings: list[dict[str, Any]] = []
@@ -282,7 +460,7 @@ def run_gitleaks(root: Path, targets: list[Path]) -> EngineResult:
             }
         )
 
-    shutil.rmtree(report.parent, ignore_errors=True)
+    shutil.rmtree(workdir, ignore_errors=True)
     return EngineResult("gitleaks", "real", findings=findings, version=version_str, detail=f"{len(findings)} findings")
 
 
@@ -342,6 +520,43 @@ def _semgrep_category(check_id: str, metadata: dict[str, Any]) -> str:
     return "Quality"
 
 
+
+
+def _normalise_rule_id(check_id: str) -> str:
+    """Turn a config-file-derived check id into a stable, readable rule name.
+
+    Running ``--config=/abs/path/backend/rules/semgrep/halfbaked-core.yml`` makes
+    Semgrep report ids whose prefix is the config path with separators turned
+    into dots, e.g.::
+
+        /home/me/app/backend/rules/semgrep/halfbaked.python-weak-hash
+        home.me.app.backend.rules.semgrep.halfbaked.python-weak-hash
+        C:\\Users\\me\\app\\backend\\rules\\semgrep.halfbaked.js-eval
+
+    That leaks the server's filesystem layout into the UI and the API, so keep
+    only the rule id itself. Registry ids (``python.sqlalchemy...``) are left
+    untouched.
+    """
+    if not check_id:
+        return "unknown"
+
+    # Find the last occurrence of a "rules/semgrep/" or "rules.semgrep." marker
+    # and keep whatever follows it.
+    for marker in ("rules/semgrep/", "rules\\semgrep\\", "rules.semgrep."):
+        idx = check_id.rfind(marker)
+        if idx != -1:
+            tail = check_id[idx + len(marker):]
+            # Drop a leading "<namespace>/" segment such as "halfbaked" for the
+            # file form, or "halfbaked." for the dotted form.
+            tail = tail.lstrip("/\\")
+            if tail.startswith("halfbaked."):
+                return tail[len("halfbaked."):]
+            if "." in tail and not tail.startswith("halfbaked"):
+                return tail.split(".", 1)[-1]
+            return tail
+    return check_id
+
+
 def _semgrep_copy(check_id: str, message: str) -> tuple[str, str, str]:
     key = check_id.lower()
     for token, (title, explain, fix) in _SEMGREP_TITLES.items():
@@ -372,16 +587,14 @@ def run_semgrep(root: Path, targets: list[Path]) -> EngineResult:
     if not rel_targets:
         return EngineResult("semgrep", "unavailable", version=version_str, detail="no scannable files")
 
-    config = settings.semgrep_config
-    if not settings.allow_network_rules:
-        config = "auto"  # only locally cached rules; registry fetch disabled
+    configs, used_registry = semgrep_configs()
 
     # Pass targets explicitly so ignored/binary files are never traversed.
     # --x-ignore-semgrepignore-files keeps user .semgrepignore control, but we
     # still restrict the scan to the file list we validated ourselves.
     argv = [
         binary, "scan",
-        f"--config={config}",
+        *[f"--config={c}" for c in configs],
         "--json",
         "--metrics=off",
         "--disable-version-check",
@@ -411,7 +624,7 @@ def run_semgrep(root: Path, targets: list[Path]) -> EngineResult:
 
     findings: list[dict[str, Any]] = []
     for item in payload.get("results", []):
-        check_id = str(item.get("check_id", "unknown"))
+        check_id = _normalise_rule_id(str(item.get("check_id", "unknown")))
         extra = item.get("extra", {}) or {}
         metadata = extra.get("metadata", {}) or {}
         message = str(extra.get("message", "") or "")
