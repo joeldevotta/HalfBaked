@@ -278,8 +278,9 @@ def delete_scan(scan_id: str) -> JSONResponse:
 
 
 @api.get("/stats")
-def stats() -> dict[str, Any]:
-    return db.stats()
+def stats(days: int = Query(30, ge=1, le=365)) -> dict[str, Any]:
+    """Dashboard aggregates. ``days`` sets the activity window only."""
+    return db.stats(days)
 
 
 @app.exception_handler(ArchiveError)
